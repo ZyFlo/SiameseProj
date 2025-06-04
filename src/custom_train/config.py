@@ -1,1 +1,1 @@
-PATH_DF = '/home/fmedeiros/Downloads/2025_CODES/m2m_2025/data/merged_filtered.csv'
+PATH_DF = '/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs.csv'

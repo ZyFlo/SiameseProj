@@ -1,4 +1,5 @@
 import torch
+from sklearn.metrics import roc_auc_score, average_precision_score
 import torch.nn as nn
 import torch.nn.functional as F
 
@@ -94,100 +95,179 @@ class ReduceLROnPlateau:
 
 
 ###############################################################################
-# 3) Regression Metrics
+# 3) Binary Classification & Contrastive Loss Metrics
 ###############################################################################
-def jensen_shannon(preds: torch.Tensor, targs: torch.Tensor, bins: int = 20):
+def binary_accuracy(preds: torch.Tensor, targs: torch.Tensor, threshold: float = 0.5):
     """
-    Computes the Jensen-Shannon divergence between two 1-D distributions.
+    Computes the accuracy for binary classification.
     """
-    # both preds and targs should already be 1-D when called from the callback
-    mn, mx = targs.min().item(), targs.max().item()
-    P = torch.histc(preds, bins=bins, min=mn, max=mx)
-    Q = torch.histc(targs, bins=bins, min=mn, max=mx)
+    predicted = (preds >= threshold).float()
+    correct = (predicted == targs).float().sum()
+    return correct / targs.numel()
 
-    eps = 1e-8
-    P = P + eps
-    Q = Q + eps
-
-    P, Q = P / P.sum(), Q / Q.sum()
-    M = 0.5 * (P + Q)
-
-    return 0.5 * (F.kl_div(P.log(), M, reduction='sum') +
-                  F.kl_div(Q.log(), M, reduction='sum'))
-
-def r2_fn(preds: torch.Tensor, targs: torch.Tensor):
+def precision_fn(preds: torch.Tensor, targs: torch.Tensor, threshold: float = 0.5):
     """
-    Computes the R^2 coefficient of determination.
+    Computes the precision for binary classification.
     """
-    ss_res = ((targs - preds) ** 2).sum()
-    ss_tot = ((targs - targs.mean()) ** 2).sum()
-    return 1 - ss_res / ss_tot
+    predicted = (preds >= threshold).float()
+    tp = ((predicted == 1) & (targs == 1)).sum().float()
+    fp = ((predicted == 1) & (targs == 0)).sum().float()
+    return tp / (tp + fp + 1e-8)
 
-def pearsonr_fn(preds: torch.Tensor, targs: torch.Tensor):
+def recall_fn(preds: torch.Tensor, targs: torch.Tensor, threshold: float = 0.5):
     """
-    Computes the Pearson correlation coefficient.
+    Computes the recall for binary classification.
     """
-    vx = preds - preds.mean()
-    vy = targs - targs.mean()
-    num = (vx * vy).sum()
-    den = torch.sqrt((vx ** 2).sum() * (vy ** 2).sum())
-    return num / (den + 1e-8)
+    predicted = (preds >= threshold).float()
+    tp = ((predicted == 1) & (targs == 1)).sum().float()
+    fn = ((predicted == 0) & (targs == 1)).sum().float()
+    return tp / (tp + fn + 1e-8)
+
+def f1_fn(preds: torch.Tensor, targs: torch.Tensor, threshold: float = 0.5):
+    """
+    Computes the F1-score for binary classification.
+    """
+    prec = precision_fn(preds, targs, threshold)
+    rec = recall_fn(preds, targs, threshold)
+    return 2 * prec * rec / (prec + rec + 1e-8)
+
+def auc_fn(preds: torch.Tensor, targs: torch.Tensor):
+    """
+    Computes the Area Under the Receiver Operating Characteristic Curve (AUC)
+    for binary classification.
+    """
+    preds_np = preds.detach().cpu().numpy()
+    targs_np = targs.detach().cpu().numpy()
+    return roc_auc_score(targs_np, preds_np)
+
+def prc_fn(preds: torch.Tensor, targs: torch.Tensor):
+    """
+    Computes the area under the Precision-Recall Curve (PRC) for binary classification.
+    Uses the average precision score.
+    """
+    preds_np = preds.detach().cpu().numpy()
+    targs_np = targs.detach().cpu().numpy()
+    return average_precision_score(targs_np, preds_np)
 
 
 ###############################################################################
-# 4) MetricsCallback
+# 4) MetricsCallback (extended to include contrastive‐loss tracking)
 ###############################################################################
 class MetricsCallback:
     """
-    A callback that, after each epoch, computes regression metrics:
-      - Jensen-Shannon divergence between predictions and targets
-      - R2 score
-      - Pearson correlation coefficient
-      - Mean Absolute Error (MAE)
-      - Mean Squared Error (MSE)
+    A callback that, after each epoch, computes:
+      - Accuracy
+      - Precision
+      - Recall
+      - F1 score
+      - ROC AUC score
+      - Average precision (PRC) score
+      - Average contrastive loss (per batch; margin default=1.0)
+    Assumes the model returns (emb1, emb2, dist, logit) when called on a pair (x1, x2).
     """
-    def __init__(self, verbose=False):
+    def __init__(self, threshold: float = 0.5, margin: float = 1.0, verbose: bool = False):
+        """
+        Args:
+            threshold: threshold for converting logits into binary predictions
+            margin: margin used in the contrastive‐loss calculation
+            verbose: whether to print all metrics or not
+        """
+        self.threshold = threshold
+        self.margin = margin
         self.verbose = verbose
+        # BCEWithLogitsLoss is used for the classification head:
+        self.bce_loss_fn = nn.BCEWithLogitsLoss()
+
+    def _contrastive_loss(self, dist: torch.Tensor, targets: torch.Tensor):
+        """
+        Simple contrastive‐loss:
+          L = y * dist^2 + (1 - y) * max(margin - dist, 0)^2
+        where y ∈ {0,1}. If y=1 → pull embeddings together; if y=0 → push apart.
+        """
+        # dist: (B,), targets: (B,)
+        pos_mask = (targets == 1).float()
+        neg_mask = (targets == 0).float()
+
+        square_dist = dist.pow(2)
+        hinge = F.relu(self.margin - dist).pow(2)
+
+        loss_pos = pos_mask * square_dist
+        loss_neg = neg_mask * hinge
+
+        loss = loss_pos + loss_neg  # (B,)
+        return loss.mean()
 
     def on_epoch_end(self, model, loader, device):
+        """
+        Should be called at validation time. Iterates over loader, assuming each batch yields:
+          (x1, x2), targets
+        where:
+          - x1: (B, C, H, W)
+          - x2: (B, C, H, W)
+          - targets: (B,) with values 0 or 1
+        """
         model.eval()
         preds_all, targs_all = [], []
+        contrastive_losses = []
+        bce_losses = []
+
         with torch.no_grad():
-            for inputs, targets in loader:
-                inputs = inputs.to(device)
-                targets = targets.to(device)
+            for batch in loader:
+                # Unpack a Siamese batch → x1, x2, y
+                (x1, x2), targets = batch
+                x1 = x1.to(device)
+                x2 = x2.to(device)
+                targets = targets.to(device).float()
 
-                outputs = model(inputs)
-                if isinstance(outputs, tuple):
-                    outputs = outputs[0]
+                # Forward pass: get emb1, emb2, dist, logit
+                emb1, emb2, dist, logit = model(x1, x2)
 
-                preds_all.append(outputs.cpu())
+                # 1) Collect BCE‐loss on the logit
+                bce_loss = self.bce_loss_fn(logit, targets)
+                bce_losses.append(bce_loss.item())
+
+                # 2) Compute and collect contrastive loss
+                cont_loss = self._contrastive_loss(dist, targets)
+                contrastive_losses.append(cont_loss.item())
+
+                # 3) Collect classification metrics
+                preds_all.append(torch.sigmoid(logit).cpu())  # convert to probability
                 targs_all.append(targets.cpu())
 
-        # Concatenate across batches
-        preds_tensor = torch.cat(preds_all, dim=0)  # e.g. [N, 128]
-        targs_tensor = torch.cat(targs_all, dim=0)  # e.g. [N] or [N,1]
+        # Concatenate predictions and targets
+        preds_tensor = torch.cat(preds_all, dim=0).view(-1)
+        targs_tensor = torch.cat(targs_all, dim=0).view(-1)
 
-        # If preds have extra dims, collapse to one value per sample
-        if preds_tensor.dim() > targs_tensor.dim():
-            preds_tensor = preds_tensor.mean(dim=1)
+        # Binary classification metrics
+        acc = binary_accuracy(preds_tensor, targs_tensor, self.threshold).item()
+        prec = precision_fn(preds_tensor, targs_tensor, self.threshold).item()
+        rec = recall_fn(preds_tensor, targs_tensor, self.threshold).item()
+        f1 = f1_fn(preds_tensor, targs_tensor, self.threshold).item()
+        auc_score = auc_fn(preds_tensor, targs_tensor)
+        prc_score = prc_fn(preds_tensor, targs_tensor)
 
-        # Ensure both are 1-D
-        preds_tensor = preds_tensor.view(-1)
-        targs_tensor = targs_tensor.view(-1)
-
-        # Compute metrics
-        js_metric      = jensen_shannon(preds_tensor, targs_tensor).item()
-        r2_metric      = r2_fn        (preds_tensor, targs_tensor).item()
-        pearson_metric = pearsonr_fn  (preds_tensor, targs_tensor).item()
-        mae_metric     = F.l1_loss    (preds_tensor, targs_tensor).item()
-        mse_metric     = F.mse_loss   (preds_tensor, targs_tensor).item()
+        # Average losses over all batches
+        avg_bce_loss = float(np.mean(bce_losses)) if len(bce_losses) > 0 else 0.0
+        avg_contrastive_loss = float(np.mean(contrastive_losses)) if len(contrastive_losses) > 0 else 0.0
 
         if self.verbose:
             print(
-                f"Regression Metrics: Jensen-Shannon={js_metric:.4f}, "
-                f"R2={r2_metric:.4f}, Pearson={pearson_metric:.4f}, "
-                f"MAE={mae_metric:.4f}, MSE={mse_metric:.4f}"
+                f"Binary Metrics: "
+                f"Acc={acc:.4f}, Prec={prec:.4f}, Rec={rec:.4f}, F1={f1:.4f}, "
+                f"AUC={auc_score:.4f}, PRC={prc_score:.4f}"
             )
+            print(f"Losses: Avg BCE={avg_bce_loss:.4f}, Avg Contrastive={avg_contrastive_loss:.4f}")
 
         model.train()
+
+        # Return a dictionary of all metrics if you want to log them elsewhere
+        return {
+            "accuracy": acc,
+            "precision": prec,
+            "recall": rec,
+            "f1": f1,
+            "auc": auc_score,
+            "prc": prc_score,
+            "loss_bce": avg_bce_loss,
+            "loss_contrastive": avg_contrastive_loss
+        }
