@@ -198,3 +198,4 @@ cython_debug/
 # Custom
 data/
 models/
+wandb/
