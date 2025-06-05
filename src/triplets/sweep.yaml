@@ -1,0 +1,37 @@
+# py file to run
+program: src/train.py
+
+# 1) Define the search strategy
+method: bayes  # or 'random', 'bayes' etc.
+
+# 2) The metric we want to optimize
+metric:
+  name: Val Loss     # must match exactly how you log it in wandb.log(...)
+  goal: minimize     # we want the smallest validation loss
+
+# 3) The parameters to sweep over
+parameters:
+  lr:
+    values: [1e-4, 3e-4]
+  margin:
+    values: [0.5, 1.0]
+  distance_type:
+    values: ["cosine", "euclidean"]
+  batch_size:
+    values: [8, 16, 32]
+  backbone_name:
+    values: ["resnet18", "vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3",] # "retfound"]
+  freeze_backbone:
+    values: ["true", "false"]
+  use_neck:
+    values: ["true", "false"]
+  neck_hidden_dim:
+    values: [128, 256]
+  p_dropout:
+    values: [0.3, 0.5]
+  embedding_dim:
+    values: [128, 256]
+  data_source:
+    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv"]
+  name_extra:
+    values: ["triplets"]

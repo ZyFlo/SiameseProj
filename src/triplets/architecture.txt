@@ -1,0 +1,128 @@
+                            ┌────────────────────────────┐
+                            │         Input (x)          │
+                            │                            │
+                            │  Either:                   │
+                            │  - Raw image tensor        │
+                            │     (B, C, H, W)           │
+                            │  - Precomputed feature     │
+                            │   (B, precomputed_dim)     │
+                            └─────────────┬──────────────┘
+                                          │
+                        ┌─────────────────┴─────────────────┐
+                        │  Is precomputed backbone enabled? │
+                        └───────┬─────────────────┬─────────┘
+                                │                 │
+                           Yes  │                 │  No
+                                │                 │
+                                ▼                 ▼
+         ┌─────────────────────────────────┐   ┌─────────────────────────────────────┐
+         │  (A) Precomputed Path           │   │  (B) Raw Image Path                 │
+         │                                 │   │                                     │
+         │   x is already a feature vector │   │  1. Backbone Network (e.g., VGG16,  │
+         │                                 │   │     ResNet18/50, EfficientNet...)   │
+         └─────────────────────────────────┘   │    → Extract features via          │
+                                           │   │      the corresponding module       │
+                                           │   └─────────────────────────────────────┘
+                                           │                │
+                                           │                ▼
+                                           │   ┌────────────────────────────┐
+                                           │   │  Feature Extraction:       │
+                                           │   │    • Convolutional layers  │
+                                           │   │      (from backbone)       │
+                                           │   └─────────────┬──────────────┘
+                                           │                 │
+                                           │                 ▼
+                                           │   ┌────────────────────────────┐
+                                           │   │ Global Adaptive Avg Pooling│
+                                           │   │  (AdaptiveAvgPool2d (1,1)) │
+                                           │   └─────────────┬──────────────┘
+                                           │                 │
+                                           │                 ▼
+                                           │   ┌────────────────────────────┐
+                                           │   │      Flatten               │
+                                           │   │ (Reshape to vector:        │
+                                           │   │   (B, backbone_out_feats)) │
+                                           │   └────────────────────────────┘
+                                           │
+                                           ▼
+         ┌────────────────────────────────────────────────────────────────────┐
+         │                   Neck (Mapping Layer)                             │
+         │                                                                    │
+         │  ┌────────────────────────────────────────────────────────────┐    │
+         │  │ If use_neck=True:                                          │    │
+         │  │   • MLP block:                                             │    │
+         │  │       - Linear (backbone_out_feats → neck_hidden_dim)      │    │
+         │  │       - BatchNorm1d                                        │    │
+         │  │       - ReLU (inplace)                                     │    │
+         │  │       - Dropout (p = p_dropout)                            │    │
+         │  │       - Linear (neck_hidden_dim → embedding_dim)           │    │
+         │  │ Else:                                                      │    │
+         │  │   • Single Linear layer (backbone_out_feats → embed_dim)   │    │
+         │  └────────────────────────────────────────────────────────────┘    │
+         └────────────────────────────────────────────────────────────────────┘
+                                          │
+                                          ▼
+         ┌────────────────────────────────────────────┐
+         │         L2 Normalization (F.normalize)     │
+         │ (Ensures final embedding is unit length)   │
+         └────────────────────────────────────────────┘
+                                          │
+                                          ▼
+                             ┌────────────────────────┐
+                             │    Final Embedding     │
+                             └────────────────────────┘
+
+
+
+
+                   Siamese Network Wrapper
+                (Uses a shared EmbeddingNet)
+                              │
+              ┌───────────────┴───────────────┐
+              │   Shared EmbeddingNet Instance│
+              └───────────────┬───────────────┘
+                              │
+          ┌───────────────────┴───────────────────┐
+          │   Input Mode Decision (2 or 3 inputs) │
+          └───────────────────┬───────────────────┘
+                             / \
+                            /   \
+             Pairwise Mode       Triplet Mode
+                (2 inputs)          (3 inputs)
+                  │                      │
+        ┌─────────┴─────────┐     ┌──────┴───────┐
+        │   Input x1        │     │  Input Anchor│
+        │ (image or feature)│     │(image/feature)│
+        └─────────┬─────────┘     └──────┬───────┘
+                  │                      │
+                  ▼                      ▼
+         EmbeddingNet(x1)       EmbeddingNet(anchor)
+                  │                      │
+                  ▼                      ▼
+       L2-Normalized Embedding  L2-Normalized Embedding
+                  │                      │
+        ┌─────────┴─────────┐     ┌──────┴─────────┐
+        │   Input x2        │     │  Input Positive│
+        │ (image or feature)│     │(image/feature) │
+        └─────────┬─────────┘     └──────┬─────────┘
+                  │                      │
+                  ▼                      ▼
+         EmbeddingNet(x2)       EmbeddingNet(positive)
+                  │                      │
+                  ▼                      ▼
+       L2-Normalized Embedding  L2-Normalized Embedding
+                                           │
+                                           ▼
+                                   ┌─────────────┐
+                                   │  Input Negative│
+                                   │ (image/feature)│
+                                   └─────────────┘
+                                           │
+                                           ▼
+                                  EmbeddingNet(negative)
+                                           │
+                                           ▼
+                                  L2-Normalized Embedding
+
+
+

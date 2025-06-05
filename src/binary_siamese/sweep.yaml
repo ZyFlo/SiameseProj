@@ -1,0 +1,23 @@
+program: src/train.py
+
+method: bayes  # search strategy
+
+metric:
+  name: "Val Loss (BCE)"   # must match exactly the key logged in wandb.log(...)
+  goal: minimize
+
+parameters:
+  lr:
+    values: [1e-4, 3e-4]
+
+  batch_size:
+    values: [8, 16, 32]
+
+  backbone_name:
+    values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
+
+  data_source:
+    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv"]
+
+  name_extra:
+    values: ["starting"]

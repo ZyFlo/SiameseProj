@@ -1,1 +1,0 @@
-PATH_DF = '/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs.csv'
