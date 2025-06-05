@@ -53,12 +53,13 @@ class TripletBCELoss(nn.Module):
       - small distance ⇒ large positive logit ⇒ sigmoid(logit) ≈ 1
       - large distance ⇒ large negative logit ⇒ sigmoid(logit) ≈ 0
     """
-    def __init__(self, margin=1.0, distance_type='cosine', bce_weight=1.0):
+    def __init__(self, margin=1.0, distance_type='cosine', bce_weight=0.5, triplet_weight=1.0):
         super().__init__()
 
         # Reuse the existing TripletDistanceLoss
         self.triplet_loss_fn = TripletDistanceLoss(margin=margin, distance_type=distance_type)
         self.bce_weight = bce_weight
+        self.triplet_weight = triplet_weight
 
         # BCEWithLogitsLoss for the two pairwise terms
         self.bce_criterion = nn.BCEWithLogitsLoss()
@@ -77,9 +78,8 @@ class TripletBCELoss(nn.Module):
         d_pos = self.distance_fn(anchor, positive)  # shape: (batch_size,)
         d_neg = self.distance_fn(anchor, negative)  # shape: (batch_size,)
 
-        # Convert distances -> logits: logit = -distance
-        logit_pos = -d_pos
-        logit_neg = -d_neg
+        logit_pos = d_pos
+        logit_neg = d_neg
 
         # Build labels: positives → 1, negatives → 0
         label_pos = torch.ones_like(logit_pos, device=logit_pos.device)
@@ -91,5 +91,5 @@ class TripletBCELoss(nn.Module):
         bce_loss = 0.5 * (bce_pos_loss + bce_neg_loss)
 
         # 3) Combine
-        total_loss = triplet_loss + self.bce_weight * bce_loss
+        total_loss = triplet_loss * self.triplet_weight + self.bce_weight * bce_loss
         return total_loss
