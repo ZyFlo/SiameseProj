@@ -12,7 +12,7 @@ import wandb
 
 # Custom modules
 import config as cfg
-from loss import TripletDistanceLoss
+from loss import TripletDistanceLoss, TripletBCELoss
 from model import SiameseNetwork
 from dataloader import TripletDataset, get_data
 from callbacks import EarlyStopping, ReduceLROnPlateau, MetricsCallback
@@ -131,7 +131,7 @@ def train_triplet(model,
     # Instantiate MetricsCallback *once* so it can remember the best_threshold throughout training.
     metrics_cb = MetricsCallback(do_plot=False, data_list=None, transform=None, top_k=5)
 
-    criterion = TripletDistanceLoss(margin=margin, distance_type=distance_type)
+    criterion = TripletBCELoss(margin=margin, distance_type=distance_type)
     optimizer = optim.Adam(model.parameters(), lr=lr)
 
     early_stopper = EarlyStopping(patience=patience_es, min_delta=1e-4, mode='min', verbose=True)
