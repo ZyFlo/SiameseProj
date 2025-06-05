@@ -10,36 +10,30 @@ import math
 ###############################################################################
 # TripletMarginWithDistanceLoss
 ###############################################################################
-"""
-PyTorch provides TripletMarginWithDistanceLoss, allowing a custom distance function, e.g.:
-distance_function=lambda x, y: 1.0 - F.cosine_similarity(x,y)
-Below is a convenience wrapper if you want to define your own forward method.
-"""
-
 class TripletDistanceLoss(nn.Module):
     """
-    A simple wrapper around PyTorch's TripletMarginWithDistanceLoss
-    that uses a configurable margin and distance function.
+    Reversed Triplet Loss:
+    Encourages anchor to be *distant* from positive,
+    and *close* to negative (opposite of regular triplet loss).
     """
     def __init__(self, margin=1.0, distance_type='cosine'):
-        super(TripletDistanceLoss, self).__init__()
+        super().__init__()
+
         if distance_type == 'cosine':
-            # For cosine, we want high similarity => small "distance"
-            # So we define distance = 1 - cos_sim
+            # Cosine similarity (1 = similar, 0 = orthogonal, -1 = opposite)
             distance_fn = lambda x, y: 1.0 - F.cosine_similarity(x, y, dim=1)
         elif distance_type == 'euclidean':
             distance_fn = lambda x, y: F.pairwise_distance(x, y, p=2)
         else:
             raise ValueError(f"Unsupported distance_type: {distance_type}")
 
-        self.loss_fn = nn.TripletMarginWithDistanceLoss(
-            distance_function=distance_fn,
-            margin=margin,
-            reduction='mean'
-        )
+        self.distance_fn = distance_fn
+        self.margin = margin
 
     def forward(self, anchor, positive, negative):
-        """
-        anchor, positive, negative => (B, D) embeddings
-        """
-        return self.loss_fn(anchor, positive, negative)
+        d_pos = self.distance_fn(anchor, positive)  # should be large
+        d_neg = self.distance_fn(anchor, negative)  # should be small
+
+        # Opposite of standard triplet: push positives away, pull negatives close
+        loss = torch.clamp(d_neg - d_pos + self.margin, min=0.0)
+        return loss.mean()

@@ -45,7 +45,7 @@ class TripletDataset(Dataset):
 
     And that the images have already been copied/renamed into `images_dir` with exactly those filenames.
     """
-    def __init__(self, csv_file: str = '/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs.csv', images_dir: str = "/fmedeiros/Downloads/2025_CODES/change_detection/data/images", train: bool = True):
+    def __init__(self, csv_file: str = '/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs.csv', images_dir: str = "/home/fmedeiros/Downloads/2025_CODES/change_detection/data/images", train: bool = True):
         """
         Args:
             csv_file (str): Path to 'pairs.csv'.
@@ -117,7 +117,7 @@ class TripletDataset(Dataset):
         positive_img = self._load_image(pos_filename, augment=True)
         negative_img = self._load_image(neg_filename, augment=False)
 
-        return anchor_img, positive_img, negative_img
+        return anchor_img, positive_img, negative_img, prog_flag
 
 
 def get_data(data_source=cfg.PATH_DF):

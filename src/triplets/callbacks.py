@@ -5,6 +5,7 @@ import torch.nn.functional as F
 from sklearn.metrics import confusion_matrix, classification_report
 import matplotlib.pyplot as plt
 import seaborn as sns
+import pandas as pd
 
 ###############################################################################
 # 1) EarlyStopping
@@ -301,7 +302,7 @@ class MetricsCallback:
         truths = []  # will hold ground‐truth labels: 0 for same, 1 for diff
 
         with torch.no_grad():
-            for anchor, positive, negative in triplet_loader:
+            for anchor, positive, negative, prog_flag in triplet_loader:
                 anchor = anchor.to(device)
                 positive = positive.to(device)
                 negative = negative.to(device)
@@ -317,9 +318,9 @@ class MetricsCallback:
 
                 # Accumulate as numpy
                 sims.extend(sim_pos.cpu().numpy().tolist())
-                truths.extend([0] * sim_pos.shape[0])  # label 0 = “same”
+                truths.extend([1] * sim_pos.shape[0])  # label 1 = diff
                 sims.extend(sim_neg.cpu().numpy().tolist())
-                truths.extend([1] * sim_neg.shape[0])  # label 1 = “diff”
+                truths.extend([0] * sim_neg.shape[0])  # label 0 = same
 
         sims = np.array(sims)
         truths = np.array(truths)
@@ -402,3 +403,74 @@ class MetricsCallback:
         Returns a dict of metrics at the end of the epoch.
         """
         return self.on_epoch_end_triplet(model, loader, device)
+    
+    def evaluate_on_test(self, model, test_loader, device, output_csv_path):
+        """
+        Run final evaluation on a pairwise test set and save (path1, path2, score, pred, true)
+        to a CSV at `output_csv_path`.
+
+        Assumptions:
+          - `test_loader` yields batches of exactly:
+                img1, img2, label_true, path1, path2
+            where:
+              * img1, img2: torch.Tensor image pairs (already normalized/resized)
+              * label_true: 0 for “same ID”, 1 for “diff ID”
+              * path1, path2: Python strings (filenames or full paths)
+          - `self.best_threshold` has been set (after at least one call to on_epoch_end_triplet).
+          - We use cosine similarity to score each pair:
+                score = F.cosine_similarity(emb1, emb2)
+            then predict:
+                pred_label = 0 if score >= best_threshold else 1
+        """
+        # if not hasattr(self, "best_threshold"):
+        #     raise RuntimeError(
+        #         "best_threshold not found. Make sure to call on_epoch_end_triplet at least once before evaluating."
+        #     )
+
+        model.eval()
+        results = []  # will hold dicts of {path1, path2, score, pred_label, true_label}
+
+        with torch.no_grad():
+            for batch in test_loader:
+                # Unpack exactly: (img1, img2, label_true, path1, path2)
+                anchor_img, positive_img, negative_img, prog_flag = batch
+
+
+                # Move images to device
+                anchor_img = anchor_img.to(device)
+                positive_img = positive_img.to(device)
+                negative_img = negative_img.to(device)
+
+                # Compute embeddings
+                emb_anchor = model.embedding_net(anchor_img)  # shape: [B, D]
+                emb_pos = model.embedding_net(positive_img)  # shape: [B, D]
+                emb_neg = model.embedding_net(negative_img)  # shape: [B, D]
+
+                # Cosine similarity per‐pair → shape [B]
+                sims_pos = F.cosine_similarity(emb_anchor, emb_pos, dim=1).cpu().tolist()
+                sims_neg = F.cosine_similarity(emb_anchor, emb_neg, dim=1).cpu().tolist()
+
+                # Ensure prog_flag is iterable per sample
+                if isinstance(prog_flag, torch.Tensor):
+                    prog_list = prog_flag.cpu().tolist()
+                else:
+                    prog_list = list(prog_flag)
+
+                # Append positive pairs (true_label=1) with prog_flag
+                for i, score in enumerate(sims_pos):
+                    if prog_list[i] == 1:
+                        results.append({
+                            "score": float(round(score, 6)),
+                            "true_label": 1,
+                        })
+
+                # Append negative pairs (true_label=0) with prog_flag
+                for i, score in enumerate(sims_neg):
+                    results.append({
+                        "score": float(round(score, 6)),
+                        "true_label": 0,
+                    })
+                    
+        # Convert to DataFrame and save
+        df = pd.DataFrame(results)
+        df.to_csv(output_csv_path, index=False)

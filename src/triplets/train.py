@@ -28,7 +28,7 @@ parser = argparse.ArgumentParser(description='Train with TripletDataset (+ model
 # 1) Logging & Basic Controls
 parser.add_argument('--verbose', action='store_true', default=True, help='Enable verbose output')
 parser.add_argument('--epochs', type=int, default=50, help='Number of training epochs')
-parser.add_argument('--lr', type=float, default=1e-3, help='Learning rate')
+parser.add_argument('--lr', type=float, default=1e-4, help='Learning rate')
 parser.add_argument('--batch_size', type=int, default=32, help='Batch size')
 
 # 2) Triplet Loss
@@ -101,11 +101,17 @@ ic(f"Model name: {model_name}")
 
 # -------------------------------------------------------------------
 # Load Data (TripletDataset via get_data)
+# Note: get_data(...) must now return (train_dataset, val_dataset, test_dataset)
 # -------------------------------------------------------------------
-train_dataset, val_dataset, _ = get_data(data_source=args.data_source)
+train_dataset, val_dataset, test_dataset = get_data(data_source=args.data_source)
 
 train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=2)
 val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=2)
+
+# Build a *pairwise* test loader for evaluate_on_test().
+# Assume your test_dataset yields (img1, img2, label, path1, path2).
+# If test_dataset is currently a TripletDataset, you’ll need to replace or adapt it with a PairDataset.
+test_loader  = DataLoader(test_dataset,  batch_size=args.batch_size, shuffle=False, num_workers=2)
 
 # -------------------------------------------------------------------
 # Define Training Loop (with tqdm loading bars)
@@ -113,6 +119,7 @@ val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=Fal
 def train_triplet(model,
                   train_loader,
                   val_loader,
+                  test_loader,
                   device,
                   epochs=50,
                   lr=1e-4,
@@ -120,7 +127,10 @@ def train_triplet(model,
                   distance_type='cosine',
                   patience_es=5,
                   patience_lr=3):
-    metrics_cb = MetricsCallback()
+
+    # Instantiate MetricsCallback *once* so it can remember the best_threshold throughout training.
+    metrics_cb = MetricsCallback(do_plot=False, data_list=None, transform=None, top_k=5)
+
     criterion = TripletDistanceLoss(margin=margin, distance_type=distance_type)
     optimizer = optim.Adam(model.parameters(), lr=lr)
 
@@ -135,7 +145,7 @@ def train_triplet(model,
         running_loss = 0.0
 
         train_bar = tqdm(train_loader, desc=f"Epoch {epoch+1}/{epochs} [Train]", leave=False)
-        for anchor_img, positive_img, negative_img in train_bar:
+        for anchor_img, positive_img, negative_img, prog_flag in train_bar:
             anchor_img = anchor_img.to(device)
             positive_img = positive_img.to(device)
             negative_img = negative_img.to(device)
@@ -157,7 +167,7 @@ def train_triplet(model,
         val_bar = tqdm(val_loader, desc=f"Epoch {epoch+1}/{epochs} [Val]", leave=False)
 
         with torch.no_grad():
-            for anchor_img, positive_img, negative_img in val_bar:
+            for anchor_img, positive_img, negative_img, prog_flag in val_bar:
                 anchor_img = anchor_img.to(device)
                 positive_img = positive_img.to(device)
                 negative_img = negative_img.to(device)
@@ -175,8 +185,9 @@ def train_triplet(model,
             ic("Early stopping triggered.")
             break
         lr_scheduler.step(val_loss)
-        
-         # ─── METRICS CALLBACK ─────────────────────────────────────────────────
+
+        # ─── METRICS CALLBACK ─────────────────────────────────────────────────
+        # This will run the retrieval+pairwise‐threshold logic and store best_threshold in metrics_cb.
         metrics = metrics_cb.on_epoch_end(model, val_loader, device)
 
         # Logging to W&B
@@ -187,6 +198,7 @@ def train_triplet(model,
             "Metrics accuracy": metrics.get('accuracy', None),
             "Metrics spec": metrics.get('specificity', None),
             "Metrics sensitivity": metrics.get('sensitivity', None),
+            "Best threshold": metrics.get('best_threshold', None),
         })
 
         print(
@@ -194,7 +206,6 @@ def train_triplet(model,
             f"Train Loss: {train_loss:.4f} - "
             f"Val Loss: {val_loss:.4f}"
             f" - Metrics: {metrics}"
-            
         )
 
         # Save best model
@@ -205,6 +216,23 @@ def train_triplet(model,
 
     print("Training complete. Best val loss:", best_val_loss)
 
+    # ────────────────────────────────────────────────────────────────────────────
+    # AFTER TRAINING: run evaluate_on_test() and write results to CSV
+    # ────────────────────────────────────────────────────────────────────────────
+    print("Running final evaluation on test set...")
+
+    # This will read each pair (img1,img2,label,path1,path2), compute embeddings, 
+    # apply the stored best_threshold, and save a CSV.
+    metrics_cb.evaluate_on_test(
+        model=model,
+        test_loader=test_loader,
+        device=device,
+        output_csv_path="test_results.csv"
+    )
+
+    print("All done. Test‐set CSV is at `test_results.csv`.")
+
+
 # -------------------------------------------------------------------
 # Main
 # -------------------------------------------------------------------
@@ -213,6 +241,7 @@ def main():
         model=model,
         train_loader=train_loader,
         val_loader=val_loader,
+        test_loader=test_loader,
         device=device,
         epochs=args.epochs,
         lr=args.lr,

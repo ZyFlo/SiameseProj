@@ -1,5 +1,5 @@
 # py file to run
-program: src/train.py
+program: src/triplets/train.py
 
 # 1) Define the search strategy
 method: bayes  # or 'random', 'bayes' etc.
@@ -32,6 +32,6 @@ parameters:
   embedding_dim:
     values: [128, 256]
   data_source:
-    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv"]
+    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs.csv"]
   name_extra:
     values: ["triplets"]
