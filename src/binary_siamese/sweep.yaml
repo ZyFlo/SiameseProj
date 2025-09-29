@@ -11,13 +11,13 @@ parameters:
     values: [1e-4, 3e-4]
 
   batch_size:
-    values: [8, 16, 32]
+    values: [16, 32, 64]
 
   backbone_name:
-    values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
+    values: ["vgg16", "resnet34", "efficientnet_b0", "mobilenet_v3", "resnet50"]
 
   data_source:
-    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv"]
+    values: ["/home/fmedeiros/Downloads/SiameseProj/data/combinations_df.csv"]
 
   name_extra:
     values: ["starting"]

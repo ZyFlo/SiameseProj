@@ -11,7 +11,9 @@ import config as cfg
 from model import SiameseNetwork
 import dataloader as data_loader
 from callbacks import EarlyStopping, ReduceLROnPlateau, MetricsCallback
+import time
 
+now = str(time.strftime("%Y%m%d-%H%M%S"))
 
 def train(
     model: nn.Module,
@@ -138,6 +140,43 @@ def train(
 
     print(f"Training complete. Best Val Loss: {best_val_loss:.4f}")
 
+def test(
+    model: nn.Module,
+    test_loader: DataLoader,
+    device: torch.device,
+):
+    correct = 0
+    total = 0
+    all_preds = []
+    all_labels = []
+    model.eval()
+    with torch.no_grad():
+        for (img1, img2), labels in tqdm(test_loader):
+            img1 = img1.to(device)
+            img2 = img2.to(device)
+            labels = labels.to(device).float().view(-1)
+
+            _, _, _, logit = model(img1, img2)
+            preds = (torch.sigmoid(logit) > 0.5).float()
+
+            correct += (preds == labels).sum()
+            total += labels.size(0)
+
+            all_preds.extend(preds.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
+
+        wandb.log({"Test Accuracy": correct / total})
+
+    #torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
+    wandb.save(f"models/{args.model_name}")
+            
+
+    accuracy = correct / total if total > 0 else 0
+
+    print(f"\n Test Results:")
+    print(f"   Total samples: {total}")
+    print(f"   Correct predictions: {correct}")
+    print(f"   Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Siamese network with classification head")
@@ -159,6 +198,10 @@ if __name__ == "__main__":
     parser.add_argument('--backbone_name',         type=str,   default='resnet50')
     parser.add_argument('--pretrained',            action='store_true')
     parser.add_argument('--use_neck',              action='store_true')
+    parser.add_argument('--custom_backbone_path',     type=str, default=None)
+    parser.add_argument('--custom_backbone_key',      type=str, default='embedding_net.backbone')
+    parser.add_argument('--custom_backbone_out_feats', type=int, default=768)
+    parser.add_argument('--custom_backbone_type',     type=str, default='auto')
     parser.add_argument('--neck_hidden_dim',       type=int,   default=512)
     parser.add_argument('--p_dropout',             type=float, default=0.3)
     parser.add_argument('--classifier_hidden_dim', type=int,   default=512)
@@ -185,6 +228,10 @@ if __name__ == "__main__":
 
     model = SiameseNetwork(
         embedding_dim=args.embedding_dim,
+        custom_backbone_path=args.custom_backbone_path,
+        custom_backbone_feature_key=args.custom_backbone_key,
+        custom_backbone_out_feats=args.custom_backbone_out_feats,
+        custom_backbone_type=args.custom_backbone_type,
         backbone_name=args.backbone_name,
         pretrained=args.pretrained,
         freeze_backbone=args.freeze_backbone,
@@ -198,10 +245,10 @@ if __name__ == "__main__":
 
     args.model_name = (
         f"siam_{args.backbone_name}_ed{args.embedding_dim}_lr{args.lr}"
-        f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{args.name_extra}"
+        f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{args.name_extra}_{now}"
     )
 
-    train_dataset, val_dataset, _ = data_loader.get_data(
+    train_dataset, val_dataset, test_dataset = data_loader.get_data(
         data_source=args.data_source,
         fold_idx=args.fold_idx,
         n_splits=args.n_splits,
@@ -210,6 +257,8 @@ if __name__ == "__main__":
 
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
     val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
+    test_loader  = DataLoader(test_dataset,  batch_size=args.batch_size, shuffle=False, num_workers=4)
+
 
     train(
         model=model,
@@ -217,4 +266,9 @@ if __name__ == "__main__":
         val_loader=val_loader,
         device=device,
         args=args
+    )
+    test(
+        model=model,
+        test_loader=test_loader,
+        device=device,
     )

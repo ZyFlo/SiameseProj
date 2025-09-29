@@ -44,54 +44,72 @@ class EmbeddingNet(nn.Module):
         pooling_type: str = "gem",  # options: "avg", "gem"
         gem_p: float = 3.0,
         gem_learn_p: bool = False,
+        custom_backbone_path: str = None,  # NEW: Path to saved model
+        custom_backbone_feature_key: str = "embedding_net.backbone",  # NEW
+        custom_backbone_out_feats: int = None,  # NEW: Output features
+        custom_backbone_type: str = "auto",  # NEW: "cnn", "vit", or "auto"
     ):
         """
         EmbeddingNet produces a fixed-length embedding from an input image.
-        - Supports several backbones (resnet18/34/50, efficientnet_b0, mobilenet_v3, vgg16).
-        - After feature extractor, applies either AvgPool or GeMPool, then projects through a small 'neck'.
+        - Supports CNN backbones (resnet18/34/50, efficientnet_b0, mobilenet_v3, vgg16)
+        - Supports ViT backbones (loaded from checkpoint)
+        - After feature extractor, applies pooling (for CNN) or uses CLS token (for ViT)
         """
         super().__init__()
         self.backbone_name = backbone_name.lower()
         self.use_neck = use_neck
+        self.backbone_type = custom_backbone_type  # Will be set during loading
 
-        # ---- Backbone selection ----
-        if self.backbone_name == "resnet18":
+        # ---- Custom Backbone Loading (NEW) ----
+        if custom_backbone_path is not None:
+            out_feats = self._load_custom_backbone(
+                custom_backbone_path, 
+                custom_backbone_feature_key,
+                custom_backbone_out_feats,
+                custom_backbone_type
+            )
+        # ---- Standard CNN Backbone selection ----
+        elif self.backbone_name == "resnet18":
+            self.backbone_type = "cnn"
             backbone = models.resnet18(
                 weights=models.ResNet18_Weights.DEFAULT if pretrained else None
             )
             out_feats = backbone.fc.in_features
-            self.features = nn.Sequential(*list(backbone.children())[:-2])  # up to last conv block
+            self.features = nn.Sequential(*list(backbone.children())[:-2])
         elif self.backbone_name == "resnet34":
+            self.backbone_type = "cnn"
             backbone = models.resnet34(
                 weights=models.ResNet34_Weights.DEFAULT if pretrained else None
             )
             out_feats = backbone.fc.in_features
             self.features = nn.Sequential(*list(backbone.children())[:-2])
         elif self.backbone_name == "resnet50":
+            self.backbone_type = "cnn"
             backbone = models.resnet50(
                 weights=models.ResNet50_Weights.DEFAULT if pretrained else None
             )
             out_feats = backbone.fc.in_features
             self.features = nn.Sequential(*list(backbone.children())[:-2])
         elif self.backbone_name == "efficientnet_b0":
+            self.backbone_type = "cnn"
             eff = models.efficientnet_b0(
                 weights=models.EfficientNet_B0_Weights.DEFAULT if pretrained else None
             )
-            # EfficientNet-B0’s classifier is [Dropout, Linear], so the in_features is eff.classifier[1].in_features
             out_feats = eff.classifier[1].in_features
-            self.features = eff.features  # no classifier
+            self.features = eff.features
         elif self.backbone_name == "mobilenet_v3":
+            self.backbone_type = "cnn"
             mob = models.mobilenet_v3_large(
                 weights=models.MobileNet_V3_Large_Weights.DEFAULT if pretrained else None
             )
-            # mobilenet_v3 classifier is [Linear(in_feats->1024), Hardswish, Dropout, Linear(1024->out_classes)]
             out_feats = mob.classifier[0].in_features
             self.features = mob.features
         elif self.backbone_name == "vgg16":
+            self.backbone_type = "cnn"
             vgg = models.vgg16(
                 weights=models.VGG16_Weights.DEFAULT if pretrained else None
             )
-            out_feats = 512  # VGG16 conv output channels before pooling
+            out_feats = 512
             self.features = vgg.features
         else:
             raise ValueError(f"Unsupported backbone: {self.backbone_name}")
@@ -101,11 +119,14 @@ class EmbeddingNet(nn.Module):
             for param in self.features.parameters():
                 param.requires_grad = False
 
-        # ---- Pooling layer ----
-        if pooling_type == "gem":
-            self.pool = GeMPooling(p=gem_p, learn_p=gem_learn_p)
+        # ---- Pooling layer (only for CNN) ----
+        if self.backbone_type == "cnn":
+            if pooling_type == "gem":
+                self.pool = GeMPooling(p=gem_p, learn_p=gem_learn_p)
+            else:
+                self.pool = nn.AdaptiveAvgPool2d((1, 1))
         else:
-            self.pool = nn.AdaptiveAvgPool2d((1, 1))
+            self.pool = None  # ViT doesn't need pooling
 
         # ---- Neck / Projection head ----
         if self.use_neck:
@@ -118,7 +139,6 @@ class EmbeddingNet(nn.Module):
                 nn.BatchNorm1d(embedding_dim),
             )
         else:
-            # if no neck, directly map to embedding_dim
             self.neck = nn.Sequential(
                 nn.Linear(out_feats, embedding_dim, bias=False),
                 nn.BatchNorm1d(embedding_dim),
@@ -126,6 +146,163 @@ class EmbeddingNet(nn.Module):
 
         # initialize neck layers
         self._initialize_neck()
+
+    def _load_custom_backbone(
+        self, 
+        model_path: str, 
+        feature_key: str = "embedding_net.backbone",
+        out_feats: int = None,
+        backbone_type: str = "auto"
+    ) -> int:
+        """
+        Load a custom saved model as the backbone.
+        Supports both CNN and ViT architectures.
+        """
+        print(f"Loading custom backbone from: {model_path}")
+        
+        # Load checkpoint
+        checkpoint = torch.load(model_path, map_location='cpu', weights_only=False)
+        
+        # Handle different checkpoint formats
+        if isinstance(checkpoint, dict):
+            if 'state_dict' in checkpoint:
+                state_dict = checkpoint['state_dict']
+            elif 'model' in checkpoint:
+                state_dict = checkpoint['model']
+            elif 'model_state_dict' in checkpoint:
+                state_dict = checkpoint['model_state_dict']
+            else:
+                state_dict = checkpoint
+        else:
+            state_dict = checkpoint
+        
+        # Extract only the backbone part
+        backbone_state_dict = {}
+        prefix = feature_key + "." if feature_key else ""
+        
+        for key, value in state_dict.items():
+            if prefix and key.startswith(prefix):
+                new_key = key[len(prefix):]
+                backbone_state_dict[new_key] = value
+            elif not prefix:
+                backbone_state_dict[key] = value
+        
+        if not backbone_state_dict:
+            raise ValueError(
+                f"No parameters found with key '{feature_key}'. "
+                f"Available keys: {list(state_dict.keys())[:5]}..."
+            )
+        
+        print(f"Extracted {len(backbone_state_dict)} parameters for backbone")
+        
+        # Auto-detect backbone type if needed
+        if backbone_type == "auto":
+            # Check for ViT-specific layers
+            has_patch_embed = any("patch_embed" in k for k in backbone_state_dict.keys())
+            has_cls_token = any("cls_token" in k for k in backbone_state_dict.keys())
+            has_pos_embed = any("pos_embed" in k for k in backbone_state_dict.keys())
+            
+            if has_patch_embed or has_cls_token or has_pos_embed:
+                self.backbone_type = "vit"
+                print("Detected Vision Transformer (ViT) architecture")
+            else:
+                self.backbone_type = "cnn"
+                print("Detected CNN architecture")
+        else:
+            self.backbone_type = backbone_type
+        
+        # Load into proper architecture based on backbone type
+        if self.backbone_type == "vit":
+            print("Loading into Vision Transformer architecture...")
+            try:
+                import timm
+            except ImportError:
+                raise ImportError(
+                    "timm library required for ViT backbone. Install with: pip install timm"
+                )
+            
+            # Try to detect which ViT variant based on parameter shapes
+            # Check embedding dimension from pos_embed or cls_token
+            embed_dim = None
+            for key, value in backbone_state_dict.items():
+                if 'pos_embed' in key and len(value.shape) == 3:
+                    embed_dim = value.shape[2]  # (1, num_patches, embed_dim)
+                    break
+                elif 'cls_token' in key and len(value.shape) == 3:
+                    embed_dim = value.shape[2]
+                    break
+            
+            # Determine model variant
+            if embed_dim == 768:
+                model_name = 'vit_base_patch16_224'
+                print("Detected ViT-Base (embed_dim=768)")
+            elif embed_dim == 1024:
+                model_name = 'vit_large_patch16_224'
+                print("Detected ViT-Large (embed_dim=1024)")
+            else:
+                model_name = 'vit_base_patch16_224'  # default
+                print(f"Using default ViT-Base (detected embed_dim={embed_dim})")
+            
+            # Create the model without classification head
+            self.features = timm.create_model(model_name, pretrained=False, num_classes=0)
+            
+            # Load the weights
+            missing, unexpected = self.features.load_state_dict(backbone_state_dict, strict=False)
+            if missing:
+                print(f"Warning: {len(missing)} missing keys (expected for num_classes=0)")
+            if unexpected:
+                print(f"Warning: {len(unexpected)} unexpected keys")
+            
+            print("Successfully loaded ViT backbone with timm")
+            
+        else:
+            # For CNN backbones, create a generic container
+            from collections import OrderedDict
+            
+            class BackboneContainer(nn.Module):
+                def __init__(self, state_dict):
+                    super().__init__()
+                    self._state_dict = state_dict
+                
+                def forward(self, x):
+                    raise NotImplementedError(
+                        "CNN backbone loaded as weights only. "
+                        "Please provide the original model architecture."
+                    )
+            
+            self.features = BackboneContainer(backbone_state_dict)
+            try:
+                self.features.load_state_dict(backbone_state_dict, strict=False)
+                print("Loaded CNN backbone weights (forward pass may not work)")
+            except Exception as e:
+                print(f"Warning: Could not load state dict: {e}")
+        
+        # Determine output features
+        if out_feats is None:
+            if self.backbone_type == "vit":
+                # For ViT, look for hidden dimension (usually in norm or attention layers)
+                for key, value in backbone_state_dict.items():
+                    if 'norm' in key and 'weight' in key and len(value.shape) == 1:
+                        out_feats = value.shape[0]
+                        print(f"Inferred ViT hidden dim from '{key}': {out_feats}")
+                        break
+            else:
+                # For CNN, find last conv layer
+                conv_layers = [(k, v) for k, v in backbone_state_dict.items() 
+                              if 'weight' in k and len(v.shape) == 4]
+                if conv_layers:
+                    last_conv_name, last_conv_param = conv_layers[-1]
+                    out_feats = last_conv_param.shape[0]
+                    print(f"Inferred output features from '{last_conv_name}': {out_feats}")
+            
+            if out_feats is None:
+                raise ValueError(
+                    "Cannot automatically determine output features. "
+                    "Please provide 'custom_backbone_out_feats' parameter."
+                )
+        
+        print(f"Custom backbone loaded. Type: {self.backbone_type}, Output features: {out_feats}")
+        return out_feats
 
     def _initialize_neck(self):
         for m in self.neck:
@@ -136,25 +313,35 @@ class EmbeddingNet(nn.Module):
                 nn.init.zeros_(m.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        # 1) extract features (B, C, H, W)
+        """
+        Forward pass handles both CNN and ViT backbones.
+        """
+        # 1) Extract features
         feats = self.features(x)
-
-        # 2) pooling → (B, C, 1, 1) → flatten to (B, C)
-        feats = self.pool(feats).view(feats.size(0), -1)
-
-        # 3) projection (neck) → (B, embedding_dim)
+        
+        # 2) Handle different backbone types
+        if self.backbone_type == "vit":
+            # ViT outputs sequence of tokens: (B, num_patches+1, hidden_dim)
+            # Use CLS token (first token) as the representation
+            if len(feats.shape) == 3:  # (B, N, D)
+                feats = feats[:, 0, :]  # Take CLS token: (B, D)
+            else:
+                # If already (B, D), keep as is
+                pass
+        else:
+            # CNN outputs spatial features: (B, C, H, W)
+            # Apply pooling → (B, C, 1, 1) → flatten to (B, C)
+            feats = self.pool(feats).view(feats.size(0), -1)
+        
+        # 3) Projection (neck) → (B, embedding_dim)
         emb = self.neck(feats)
-
+        
         # 4) L2 normalization
         emb = F.normalize(emb, p=2, dim=1)
         return emb
 
     def freeze_backbone_layers(self, layer_names=None):
-        """
-        Freeze specific named layers in the backbone.  
-        If layer_names is None, freeze the entire backbone.
-        layer_names: list of strings to match in parameter names (e.g., ['layer4', 'layer3'])
-        """
+        """Freeze specific named layers in the backbone."""
         if layer_names is None:
             for param in self.features.parameters():
                 param.requires_grad = False
@@ -164,10 +351,7 @@ class EmbeddingNet(nn.Module):
                     param.requires_grad = False
 
     def unfreeze_backbone_layers(self, layer_names=None):
-        """
-        Unfreeze specific named layers in the backbone.
-        If layer_names is None, unfreeze the entire backbone.
-        """
+        """Unfreeze specific named layers in the backbone."""
         if layer_names is None:
             for param in self.features.parameters():
                 param.requires_grad = True
@@ -189,11 +373,15 @@ class SiameseNetwork(nn.Module):
         p_dropout: float = 0.3,
         classifier_hidden_dim: int = 512,
         classification_dropout: float = 0.4,
-        distance_metric: str = "cosine",  # options: "cosine", "euclidean"
+        distance_metric: str = "cosine",
+        custom_backbone_path: str = None,
+        custom_backbone_feature_key: str = "embedding_net.backbone",
+        custom_backbone_out_feats: int = None,
+        custom_backbone_type: str = "auto",
     ):
         """
         SiameseNetwork wraps two EmbeddingNets (shared weights) and a classifier head.
-        Forward returns: emb1, emb2, dist (similarity or distance), logit (for BCEWithLogitsLoss).
+        Supports both CNN and ViT backbones.
         """
         super().__init__()
         self.embedding_net = EmbeddingNet(
@@ -204,13 +392,17 @@ class SiameseNetwork(nn.Module):
             use_neck=use_neck,
             neck_hidden_dim=neck_hidden_dim,
             p_dropout=p_dropout,
+            custom_backbone_path=custom_backbone_path,
+            custom_backbone_feature_key=custom_backbone_feature_key,
+            custom_backbone_out_feats=custom_backbone_out_feats,
+            custom_backbone_type=custom_backbone_type,
         )
 
         self.distance_metric = distance_metric.lower()
         if self.distance_metric not in ("cosine", "euclidean"):
             raise ValueError("distance_metric must be either 'cosine' or 'euclidean'")
 
-        # classifier: input is [|emb1 - emb2|, emb1 * emb2] → two dense layers → logit
+        # classifier: input is [|emb1 - emb2|, emb1 * emb2] → logit
         self.classifier = nn.Sequential(
             nn.Linear(2 * embedding_dim, classifier_hidden_dim, bias=False),
             nn.BatchNorm1d(classifier_hidden_dim),
@@ -237,27 +429,26 @@ class SiameseNetwork(nn.Module):
             x1, x2: image tensors (B, C, H, W).
         Returns:
             emb1, emb2 : (B, embedding_dim) L2-normalized embeddings
-            dist       : (B,) similarity or distance depending on `distance_metric`
-            logit      : (B,) raw score (for BCEWithLogitsLoss)
+            dist       : (B,) similarity or distance
+            logit      : (B,) raw score for classification
         """
         # 1) shared embedding
-        emb1 = self.embedding_net(x1)  # (B, D)
-        emb2 = self.embedding_net(x2)  # (B, D)
+        emb1 = self.embedding_net(x1)
+        emb2 = self.embedding_net(x2)
 
         # 2) distance or similarity
         if self.distance_metric == "cosine":
-            dist = F.cosine_similarity(emb1, emb2, dim=1)  # in [-1, 1]
+            dist = F.cosine_similarity(emb1, emb2, dim=1)
         else:
-            # Euclidean distance → non-negative
             dist = torch.norm(emb1 - emb2, p=2, dim=1)
 
-        # 3) build classifier features
-        diff_feats = torch.abs(emb1 - emb2)   # (B, D)
-        prod_feats = emb1 * emb2             # (B, D)
-        cat_feats = torch.cat([diff_feats, prod_feats], dim=1)  # (B, 2D)
+        # 3) classifier features
+        diff_feats = torch.abs(emb1 - emb2)
+        prod_feats = emb1 * emb2
+        cat_feats = torch.cat([diff_feats, prod_feats], dim=1)
 
         # 4) classifier logit
-        logit = self.classifier(cat_feats).squeeze(1)  # (B,)
+        logit = self.classifier(cat_feats).squeeze(1)
         return emb1, emb2, dist, logit
 
     def freeze_backbone(self):

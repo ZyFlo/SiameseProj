@@ -12,7 +12,7 @@ IMAGE_DIR = "/home/fmedeiros/Downloads/2025_CODES/change_detection/data/"
 
 # ** Define Augmentations for Training **
 train_transform = transforms.Compose([
-    transforms.Resize((256, 256)),
+    transforms.Resize((224, 224)),
     transforms.RandomRotation(degrees=30),
     transforms.ColorJitter(brightness=0.2, contrast=0.2),
     transforms.ToTensor(),
@@ -22,7 +22,7 @@ train_transform = transforms.Compose([
 
 # ** Define Transformations for Validation & Test (No Augmentation) **
 val_test_transform = transforms.Compose([
-    transforms.Resize((256, 256)),
+    transforms.Resize((224, 224)),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406],
                          std=[0.229, 0.224, 0.225])
@@ -50,8 +50,8 @@ class ChangeDetectionDataset(Dataset):
         sample = self.records[idx]
 
         # Build full paths for both OCT images
-        first_path = os.path.join(IMAGE_DIR, sample["first_jpg_newname"])
-        last_path  = os.path.join(IMAGE_DIR, sample["last_jpg_newname"])
+        first_path = os.path.join(IMAGE_DIR, sample["path_Row1"])
+        last_path  = os.path.join(IMAGE_DIR, sample["path_Row2"])
 
         # Open and convert to RGB
         img1 = Image.open(first_path).convert("RGB")
@@ -66,7 +66,7 @@ class ChangeDetectionDataset(Dataset):
             img2 = val_test_transform(img2)
 
         # Binary label
-        label = torch.tensor(sample["last_prog_vf_oct"], dtype=torch.float32)
+        label = torch.tensor(sample["Class_RNFL_Progression"], dtype=torch.float32)
 
         return (img1, img2), label
 
@@ -99,7 +99,7 @@ def get_data(
     df = pd.read_csv(data_source)
 
     # 2) Extract unique patient IDs from "first_maskedid"
-    unique_patients = df["first_jpg_newname"].unique() #df["first_maskedid"].unique()
+    unique_patients = df["path_Row1"].unique() #df["first_maskedid"].unique()
 
     # 3) Shuffle the patient IDs with the given seed
     rng = np.random.RandomState(seed)
@@ -129,7 +129,7 @@ def get_data(
         else:
             return "test"
 
-    df["set"] = df["first_jpg_newname"].apply(assign_partition) # df["first_maskedid"].apply(assign_partition)
+    df["set"] = df["path_Row1"].apply(assign_partition) # df["first_maskedid"].apply(assign_partition)
 
     # 7) Convert DataFrame rows to a list of dictionaries for easy indexing
     records = df.to_dict(orient="records")
