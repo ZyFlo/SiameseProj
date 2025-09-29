@@ -138,12 +138,49 @@ def train(
 
     print(f"Training complete. Best Val Loss: {best_val_loss:.4f}")
 
+def test(
+    model: nn.Module,
+    test_loader: DataLoader,
+    device: torch.device,
+):
+    correct = 0
+    total = 0
+    all_preds = []
+    all_labels = []
+    model.eval()
+    with torch.no_grad():
+        for (img1, img2), labels in tqdm(test_loader):
+            img1 = img1.to(device)
+            img2 = img2.to(device)
+            labels = labels.to(device).float().view(-1)
+
+            _, _, _, logit = model(img1, img2)
+            preds = (torch.sigmoid(logit) > 0.5).float()
+
+            correct += (preds == labels).sum()
+            total += labels.size(0)
+
+            all_preds.extend(preds.cpu().numpy())
+            all_labels.extend(labels.cpu().numpy())
+
+        wandb.log({"Test Accuracy": correct / total})
+
+    torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
+    wandb.save(f"models/{args.model_name}.onnx")
+            
+
+    accuracy = correct / total if total > 0 else 0
+
+    print(f"\n Test Results:")
+    print(f"   Total samples: {total}")
+    print(f"   Correct predictions: {correct}")
+    print(f"   Accuracy: {accuracy:.4f} ({accuracy*100:.2f}%)")
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Siamese network with classification head")
 
     # ─── Training hyperparameters ─────────────────────────────────────────────
-    parser.add_argument('--epochs',          type=int,   default=50)
+    parser.add_argument('--epochs',          type=int,   default=25)#50
     parser.add_argument('--lr',              type=float, default=1e-3)
     parser.add_argument('--lr_backbone',     type=float, default=1e-4)
     parser.add_argument('--weight_decay',    type=float, default=1e-5)
@@ -157,9 +194,11 @@ if __name__ == "__main__":
     # ─── Model configuration ───────────────────────────────────────────────────
     parser.add_argument('--embedding_dim',         type=int,   default=128)
     parser.add_argument('--backbone_name',         type=str,   default='resnet50')
-    parser.add_argument('--pretrained',            action='store_true')
-    parser.add_argument('--use_neck',              action='store_true')
+    parser.add_argument('--pretrained',            action='store_false')
+    parser.add_argument('--neck_type',            type=str,   default='single')  # options: see build_neck
+    parser.add_argument('--use_neck',              action='store_false')
     parser.add_argument('--neck_hidden_dim',       type=int,   default=512)
+    parser.add_argument('--neck_bottleneck_dim',   type=int,   default=256)  # NEW!
     parser.add_argument('--p_dropout',             type=float, default=0.3)
     parser.add_argument('--classifier_hidden_dim', type=int,   default=512)
     parser.add_argument('--classification_dropout', type=float, default=0.4)
@@ -175,12 +214,15 @@ if __name__ == "__main__":
     parser.add_argument('--wandb_run_name', type=str, default='siamese_run')
 
     # ─── Data source ───────────────────────────────────────────────────────────
-    parser.add_argument('--data_source', type=str, default=cfg.PATH_DF)
+    parser.add_argument('--data_source', type=str, default=cfg.PATH_DF_FGNET)#cfg.PATH_DF_CND #cfg.PATH_DF
     parser.add_argument('--name_extra',  type=str, default='')
 
     args = parser.parse_args()
 
     wandb.init(project=args.wandb_project, name=args.wandb_run_name, config=vars(args))
+    config = wandb.config
+    for key in config.keys():
+        setattr(args, key, config[key])
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     model = SiameseNetwork(
@@ -188,6 +230,8 @@ if __name__ == "__main__":
         backbone_name=args.backbone_name,
         pretrained=args.pretrained,
         freeze_backbone=args.freeze_backbone,
+        neck_type=args.neck_type,
+        neck_bottleneck_dim=args.neck_bottleneck_dim,
         use_neck=args.use_neck,
         neck_hidden_dim=args.neck_hidden_dim,
         p_dropout=args.p_dropout,
@@ -201,16 +245,26 @@ if __name__ == "__main__":
         f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{args.name_extra}"
     )
 
-    train_dataset, val_dataset, _ = data_loader.get_data(
+    train_dataset, val_dataset, test_dataset = data_loader.get_data(
         data_source=args.data_source,
         fold_idx=args.fold_idx,
         n_splits=args.n_splits,
         seed=args.seed
     )
 
-    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
-    val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
+    from torch.utils.data import Subset
+    import numpy as np
+    t_indices = np.random.choice(len(train_dataset), size=1000, replace=False)
+    train_subset = Subset(train_dataset, t_indices)
 
+    v_indices = np.random.choice(len(val_dataset), size=250, replace=False)
+    val_subset = Subset(val_dataset, v_indices)
+
+    train_loader = DataLoader(train_subset, batch_size=args.batch_size, shuffle=True, num_workers=4)
+    val_loader   = DataLoader(val_subset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
+    test_loader  = DataLoader(test_dataset,  batch_size=args.batch_size, shuffle=False, num_workers=4)
+
+    print(f"→ Train samples: {len(train_subset)}")
     train(
         model=model,
         train_loader=train_loader,
@@ -218,3 +272,10 @@ if __name__ == "__main__":
         device=device,
         args=args
     )
+
+    test(
+        model=model,
+        test_loader=test_loader,
+        device=device,
+    )
+

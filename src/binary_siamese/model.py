@@ -30,6 +30,211 @@ class GeMPooling(nn.Module):
         x = F.adaptive_avg_pool2d(x, (1, 1))
         return x.pow(1.0 / p)
 
+class ResidualNeck(nn.Module):
+    def __init__(self, out_feats, embedding_dim, hidden_dim=512, dropout=0.3):
+        super().__init__()
+        self.input_proj = nn.Linear(out_feats, hidden_dim, bias=False)
+        self.bn1 = nn.BatchNorm1d(hidden_dim)
+        
+        self.block = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+        )
+        
+        self.output_proj = nn.Sequential(
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+        
+    def forward(self, x):
+        x = self.bn1(self.input_proj(x))
+        identity = x
+        x = self.block(x)
+        x = x + identity
+        x = self.output_proj(x)
+        return x
+
+
+class MultiScaleNeck(nn.Module):
+    def __init__(self, out_feats, embedding_dim, dropout=0.3):
+        super().__init__()
+        branch_dim = embedding_dim // 3
+        remainder = embedding_dim - (branch_dim * 3)
+        
+        self.branch1 = nn.Sequential(
+            nn.Linear(out_feats, 256, bias=False),
+            nn.BatchNorm1d(256),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(256, branch_dim, bias=False),
+        )
+        
+        self.branch2 = nn.Sequential(
+            nn.Linear(out_feats, 512, bias=False),
+            nn.BatchNorm1d(512),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(512, branch_dim, bias=False),
+        )
+        
+        self.branch3 = nn.Sequential(
+            nn.Linear(out_feats, 1024, bias=False),
+            nn.BatchNorm1d(1024),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(1024, branch_dim + remainder, bias=False),
+        )
+        
+        self.final_bn = nn.BatchNorm1d(embedding_dim)
+        
+    def forward(self, x):
+        out1 = self.branch1(x)
+        out2 = self.branch2(x)
+        out3 = self.branch3(x)
+        out = torch.cat([out1, out2, out3], dim=1)
+        return self.final_bn(out)
+
+
+class GatedNeck(nn.Module):
+    def __init__(self, out_feats, embedding_dim, hidden_dim=512, dropout=0.3):
+        super().__init__()
+        self.transform = nn.Sequential(
+            nn.Linear(out_feats, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+            nn.Tanh(),
+        )
+        
+        self.gate = nn.Sequential(
+            nn.Linear(out_feats, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+            nn.Sigmoid(),
+        )
+        
+        self.output = nn.Sequential(
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+        
+    def forward(self, x):
+        h = self.transform(x)
+        g = self.gate(x)
+        gated = h * g
+        return self.output(gated)
+
+
+def build_neck(neck_type, out_feats, embedding_dim, hidden_dim=512, dropout=0.3, bottleneck_dim=256):
+    """
+    Factory function to build different neck architectures.
+    
+    Args:
+        neck_type: str, one of ['minimal', 'single', 'deep_narrow', 'wide_shallow',
+                                 'bottleneck', 'residual', 'prelu', 'multiscale', 
+                                 'gated', 'layernorm']
+        out_feats: int, backbone output features
+        embedding_dim: int, final embedding dimension
+        hidden_dim: int, hidden layer dimension
+        dropout: float, dropout probability
+        bottleneck_dim: int, dimension for bottleneck architecture
+    """
+    neck_type = neck_type.lower()
+    
+    if neck_type == 'minimal':
+        return nn.Sequential(
+            nn.Linear(out_feats, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'single':
+        return nn.Sequential(
+            nn.Linear(out_feats, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'deep_narrow':
+        hidden1 = max(512, out_feats // 2)
+        hidden2 = max(256, embedding_dim * 2)
+        return nn.Sequential(
+            nn.Linear(out_feats, hidden1, bias=False),
+            nn.BatchNorm1d(hidden1),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout * 0.67),
+            nn.Linear(hidden1, hidden2, bias=False),
+            nn.BatchNorm1d(hidden2),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout * 0.67),
+            nn.Linear(hidden2, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'wide_shallow':
+        wide_hidden = max(1024, out_feats * 2)
+        return nn.Sequential(
+            nn.Linear(out_feats, wide_hidden, bias=False),
+            nn.BatchNorm1d(wide_hidden),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout + 0.1),
+            nn.Linear(wide_hidden, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'bottleneck':
+        return nn.Sequential(
+            nn.Linear(out_feats, bottleneck_dim, bias=False),
+            nn.BatchNorm1d(bottleneck_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(bottleneck_dim, bottleneck_dim * 2, bias=False),
+            nn.BatchNorm1d(bottleneck_dim * 2),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(bottleneck_dim * 2, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'residual':
+        return ResidualNeck(out_feats, embedding_dim, hidden_dim, dropout)
+    
+    elif neck_type == 'prelu':
+        return nn.Sequential(
+            nn.Linear(out_feats, hidden_dim, bias=False),
+            nn.BatchNorm1d(hidden_dim),
+            nn.PReLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+    
+    elif neck_type == 'multiscale':
+        return MultiScaleNeck(out_feats, embedding_dim, dropout)
+    
+    elif neck_type == 'gated':
+        return GatedNeck(out_feats, embedding_dim, hidden_dim, dropout)
+    
+    elif neck_type == 'layernorm':
+        return nn.Sequential(
+            nn.Linear(out_feats, hidden_dim),
+            nn.LayerNorm(hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, embedding_dim),
+            nn.LayerNorm(embedding_dim),
+        )
+    
+    else:
+        raise ValueError(f"Unknown neck_type: {neck_type}. Choose from: "
+                        "minimal, single, deep_narrow, wide_shallow, bottleneck, "
+                        "residual, prelu, multiscale, gated, layernorm")
 
 class EmbeddingNet(nn.Module):
     def __init__(
@@ -38,8 +243,10 @@ class EmbeddingNet(nn.Module):
         backbone_name: str = "resnet50",
         pretrained: bool = True,
         freeze_backbone: bool = False,
+        neck_type: str = "single",  # options: see build_neck
         use_neck: bool = True,
         neck_hidden_dim: int = 512,
+        neck_bottleneck_dim: int = 256,
         p_dropout: float = 0.3,
         pooling_type: str = "gem",  # options: "avg", "gem"
         gem_p: float = 3.0,
@@ -108,32 +315,36 @@ class EmbeddingNet(nn.Module):
             self.pool = nn.AdaptiveAvgPool2d((1, 1))
 
         # ---- Neck / Projection head ----
-        if self.use_neck:
-            self.neck = nn.Sequential(
-                nn.Linear(out_feats, neck_hidden_dim, bias=False),
-                nn.BatchNorm1d(neck_hidden_dim),
-                nn.ReLU(inplace=True),
-                nn.Dropout(p_dropout),
-                nn.Linear(neck_hidden_dim, embedding_dim, bias=False),
-                nn.BatchNorm1d(embedding_dim),
-            )
-        else:
-            # if no neck, directly map to embedding_dim
-            self.neck = nn.Sequential(
-                nn.Linear(out_feats, embedding_dim, bias=False),
-                nn.BatchNorm1d(embedding_dim),
-            )
+        #if self.use_neck:
+        self.neck = nn.Sequential(
+            nn.Linear(out_feats, neck_hidden_dim, bias=False),
+            nn.BatchNorm1d(neck_hidden_dim),
+            nn.ReLU(inplace=True),
+            nn.Dropout(p_dropout),
+            nn.Linear(neck_hidden_dim, embedding_dim, bias=False),
+            nn.BatchNorm1d(embedding_dim),
+        )
+        # else:
+        #     # if no neck, directly map to embedding_dim
+        #     self.neck = nn.Sequential(
+        #         nn.Linear(out_feats, embedding_dim, bias=False),
+        #         nn.BatchNorm1d(embedding_dim),
+        #     )
 
         # initialize neck layers
         self._initialize_neck()
 
     def _initialize_neck(self):
-        for m in self.neck:
+        for m in self.neck.modules():
             if isinstance(m, nn.Linear):
                 nn.init.xavier_uniform_(m.weight)
-            elif isinstance(m, nn.BatchNorm1d):
-                nn.init.ones_(m.weight)
-                nn.init.zeros_(m.bias)
+                if m.bias is not None:
+                    nn.init.zeros_(m.bias)
+            elif isinstance(m, (nn.BatchNorm1d, nn.LayerNorm)):
+                if hasattr(m, 'weight') and m.weight is not None:
+                    nn.init.ones_(m.weight)
+                if hasattr(m, 'bias') and m.bias is not None:
+                    nn.init.zeros_(m.bias)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # 1) extract features (B, C, H, W)
@@ -184,8 +395,10 @@ class SiameseNetwork(nn.Module):
         backbone_name: str = "resnet50",
         pretrained: bool = True,
         freeze_backbone: bool = False,
+        neck_type: str = "single",  # options: see build_neck
         use_neck: bool = True,
         neck_hidden_dim: int = 512,
+        neck_bottleneck_dim: int = 256,
         p_dropout: float = 0.3,
         classifier_hidden_dim: int = 512,
         classification_dropout: float = 0.4,
@@ -201,8 +414,10 @@ class SiameseNetwork(nn.Module):
             backbone_name=backbone_name,
             pretrained=pretrained,
             freeze_backbone=freeze_backbone,
+            neck_type=neck_type,
             use_neck=use_neck,
             neck_hidden_dim=neck_hidden_dim,
+            neck_bottleneck_dim=neck_bottleneck_dim,
             p_dropout=p_dropout,
         )
 

@@ -1,4 +1,4 @@
-program: src/train.py
+program: train.py
 
 method: bayes  # search strategy
 
@@ -7,17 +7,40 @@ metric:
   goal: minimize
 
 parameters:
-  lr:
-    values: [1e-4, 3e-4]
-
-  batch_size:
-    values: [8, 16, 32]
-
+  neck_type:
+    values: 
+      - minimal
+      - single
+      - deep_narrow
+      - wide_shallow
+      - bottleneck
+      - residual
+      - prelu
+      - multiscale
+      - gated
+      - layernorm
+  neck_hidden_dim:
+    values: [256, 512, 1024]
+  neck_bottleneck_dim:
+    values: [128, 256, 512]
+  p_dropout:
+    min: 0.1
+    max: 0.5
+  embedding_dim:
+    values: [128, 256, 512]
   backbone_name:
-    values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
+    value: resnet50
+  #lr:
+  #  values: [1e-4, 3e-4]
 
-  data_source:
-    values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv"]
+  #batch_size:
+  #  values: [8, 16, 32]
 
-  name_extra:
-    values: ["starting"]
+  #backbone_name:
+  #  values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
+
+  #data_source:
+  #  values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv", "/home/nos12/projects/SiemeseProjBPEI/change_detection/data/fgnet_image_pairs.csv", "/home/nos12/projects/SiemeseProjBPEI/change_detection/data/cnd_image_pairs.csv"]
+
+  #name_extra:
+  #  values: ["starting"]

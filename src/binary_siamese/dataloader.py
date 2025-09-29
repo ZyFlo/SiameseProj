@@ -17,7 +17,8 @@ train_transform = transforms.Compose([
     transforms.ColorJitter(brightness=0.2, contrast=0.2),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                         std=[0.229, 0.224, 0.225])
+                         std=[0.229, 0.224, 0.225]),
+    transforms.Grayscale(num_output_channels=3)
 ])
 
 # ** Define Transformations for Validation & Test (No Augmentation) **
@@ -25,7 +26,8 @@ val_test_transform = transforms.Compose([
     transforms.Resize((256, 256)),
     transforms.ToTensor(),
     transforms.Normalize(mean=[0.485, 0.456, 0.406],
-                         std=[0.229, 0.224, 0.225])
+                         std=[0.229, 0.224, 0.225]),
+    transforms.Grayscale(num_output_channels=3)
 ])
 
 class ChangeDetectionDataset(Dataset):
@@ -50,8 +52,8 @@ class ChangeDetectionDataset(Dataset):
         sample = self.records[idx]
 
         # Build full paths for both OCT images
-        first_path = os.path.join(IMAGE_DIR, sample["first_jpg_newname"])
-        last_path  = os.path.join(IMAGE_DIR, sample["last_jpg_newname"])
+        first_path = sample['path_1']#os.path.join(IMAGE_DIR, sample["first_jpg_newname"]) #os.path.join(IMAGE_DIR, sample["first_jpg_newname"])
+        last_path  = sample['path_2']#os.path.join(IMAGE_DIR, sample["last_jpg_newname"])
 
         # Open and convert to RGB
         img1 = Image.open(first_path).convert("RGB")
@@ -66,13 +68,14 @@ class ChangeDetectionDataset(Dataset):
             img2 = val_test_transform(img2)
 
         # Binary label
-        label = torch.tensor(sample["last_prog_vf_oct"], dtype=torch.float32)
+        label = sample['label']#torch.tensor(sample["last_prog_vf_oct"], dtype=torch.float32)
 
         return (img1, img2), label
 
 
 def get_data(
-    data_source: str = cfg.PATH_DF,
+    #data_source: str = cfg.PATH_DF,
+    data_source: str = cfg.PATH_DF_FGNET,#cfg.PATH_DF_CND,
     fold_idx: int = 0,
     n_splits: int = 5,
     seed: int = 42
@@ -99,7 +102,7 @@ def get_data(
     df = pd.read_csv(data_source)
 
     # 2) Extract unique patient IDs from "first_maskedid"
-    unique_patients = df["first_jpg_newname"].unique() #df["first_maskedid"].unique()
+    unique_patients = df["person_id"].unique() #df["img_1"].unique()#df["first_jpg_newname"].unique() #df["first_maskedid"].unique()
 
     # 3) Shuffle the patient IDs with the given seed
     rng = np.random.RandomState(seed)
@@ -129,7 +132,7 @@ def get_data(
         else:
             return "test"
 
-    df["set"] = df["first_jpg_newname"].apply(assign_partition) # df["first_maskedid"].apply(assign_partition)
+    df["set"] = df["person_id"].apply(assign_partition) #df["img_1"].apply(assign_partition) #df["first_jpg_newname"].apply(assign_partition) # df["first_maskedid"].apply(assign_partition)
 
     # 7) Convert DataFrame rows to a list of dictionaries for easy indexing
     records = df.to_dict(orient="records")
