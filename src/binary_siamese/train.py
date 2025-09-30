@@ -165,8 +165,8 @@ def test(
 
         wandb.log({"Test Accuracy": correct / total})
 
-    torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
-    wandb.save(f"models/{args.model_name}.onnx")
+    #torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
+    #wandb.save(f"models/{args.model_name}.onnx")
             
 
     accuracy = correct / total if total > 0 else 0
@@ -180,7 +180,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Siamese network with classification head")
 
     # ─── Training hyperparameters ─────────────────────────────────────────────
-    parser.add_argument('--epochs',          type=int,   default=25)#50
+    parser.add_argument('--epochs',          type=int,   default=50)
     parser.add_argument('--lr',              type=float, default=1e-3)
     parser.add_argument('--lr_backbone',     type=float, default=1e-4)
     parser.add_argument('--weight_decay',    type=float, default=1e-5)
@@ -214,10 +214,13 @@ if __name__ == "__main__":
     parser.add_argument('--wandb_run_name', type=str, default='siamese_run')
 
     # ─── Data source ───────────────────────────────────────────────────────────
-    parser.add_argument('--data_source', type=str, default=cfg.PATH_DF_FGNET)#cfg.PATH_DF_CND #cfg.PATH_DF
+    parser.add_argument('--data_source', type=str, default=cfg.PATH_DF)#cfg.PATH_DF_CND #cfg.PATH_DF
     parser.add_argument('--name_extra',  type=str, default='')
 
+    import datetime
     args = parser.parse_args()
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    args.wandb_run_name = f"{args.backbone_name}_ed{args.embedding_dim}_bs{args.batch_size}_lr{args.lr}_nt{args.neck_type}_{timestamp}"
 
     wandb.init(project=args.wandb_project, name=args.wandb_run_name, config=vars(args))
     config = wandb.config
@@ -242,7 +245,7 @@ if __name__ == "__main__":
 
     args.model_name = (
         f"siam_{args.backbone_name}_ed{args.embedding_dim}_lr{args.lr}"
-        f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{args.name_extra}"
+        f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{timestamp}"
     )
 
     train_dataset, val_dataset, test_dataset = data_loader.get_data(
@@ -252,19 +255,13 @@ if __name__ == "__main__":
         seed=args.seed
     )
 
-    from torch.utils.data import Subset
-    import numpy as np
-    t_indices = np.random.choice(len(train_dataset), size=1000, replace=False)
-    train_subset = Subset(train_dataset, t_indices)
 
-    v_indices = np.random.choice(len(val_dataset), size=250, replace=False)
-    val_subset = Subset(val_dataset, v_indices)
 
-    train_loader = DataLoader(train_subset, batch_size=args.batch_size, shuffle=True, num_workers=4)
-    val_loader   = DataLoader(val_subset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
+    train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
+    val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
     test_loader  = DataLoader(test_dataset,  batch_size=args.batch_size, shuffle=False, num_workers=4)
 
-    print(f"→ Train samples: {len(train_subset)}")
+    print(f"→ Train samples: {len(train_dataset)}")
     train(
         model=model,
         train_loader=train_loader,

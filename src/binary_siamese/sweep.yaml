@@ -3,22 +3,22 @@ program: train.py
 method: bayes  # search strategy
 
 metric:
-  name: "Val Loss (BCE)"   # must match exactly the key logged in wandb.log(...)
-  goal: minimize
+  name: "AUC"   # must match exactly the key logged in wandb.log(...)
+  goal: maximize
 
 parameters:
   neck_type:
     values: 
-      - minimal
+      #- minimal #error in minimal
       - single
-      - deep_narrow
+      #- deep_narrow #error in deep_narrow
       - wide_shallow
       - bottleneck
       - residual
-      - prelu
+      #- prelu #error in prelu
       - multiscale
       - gated
-      - layernorm
+      #- layernorm #error in layernorm
   neck_hidden_dim:
     values: [256, 512, 1024]
   neck_bottleneck_dim:
@@ -29,18 +29,17 @@ parameters:
   embedding_dim:
     values: [128, 256, 512]
   backbone_name:
-    value: resnet50
-  #lr:
-  #  values: [1e-4, 3e-4]
+    value: "resnet34"
+  lr:
+    values: [0.0001, 0.0003]
 
-  #batch_size:
-  #  values: [8, 16, 32]
+  batch_size:
+    values: [16, 32, 64]
 
-  #backbone_name:
-  #  values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
+  # backbone_name:
+  #   values: ["vgg16", "resnet50", "efficientnet_b0", "mobilenet_v3"]
 
-  #data_source:
-  #  values: ["/home/fmedeiros/Downloads/2025_CODES/change_detection/data/pairs_dogcat.csv", "/home/nos12/projects/SiemeseProjBPEI/change_detection/data/fgnet_image_pairs.csv", "/home/nos12/projects/SiemeseProjBPEI/change_detection/data/cnd_image_pairs.csv"]
-
-  #name_extra:
-  #  values: ["starting"]
+  data_source:
+    values: ["/home/fmedeiros/Downloads/SiameseProj/data/combinations_df.csv"]
+  name_extra:
+    values: ["starting"]
