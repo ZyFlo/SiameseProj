@@ -1,6 +1,7 @@
 import os
 import argparse
 import torch
+import datetime
 import torch.optim as optim
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -165,8 +166,8 @@ def test(
 
         wandb.log({"Test Accuracy": correct / total})
 
-    torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
-    wandb.save(f"models/{args.model_name}.onnx")
+    #torch.onnx.export(model, (img1, img2), f"models/{args.model_name}.onnx")
+    #wandb.save(f"models/{args.model_name}.onnx")
             
 
     accuracy = correct / total if total > 0 else 0
@@ -180,7 +181,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Train Siamese network with classification head")
 
     # ─── Training hyperparameters ─────────────────────────────────────────────
-    parser.add_argument('--epochs',          type=int,   default=25)#50
+    parser.add_argument('--epochs',          type=int,   default=25)
     parser.add_argument('--lr',              type=float, default=1e-3)
     parser.add_argument('--lr_backbone',     type=float, default=1e-4)
     parser.add_argument('--weight_decay',    type=float, default=1e-5)
@@ -218,11 +219,9 @@ if __name__ == "__main__":
     parser.add_argument('--name_extra',  type=str, default='')
 
     args = parser.parse_args()
-
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    args.wandb_run_name = f"{args.backbone_name}_ed{args.embedding_dim}_bs{args.batch_size}_lr{args.lr}_nt{args.neck_type}_{timestamp}"
     wandb.init(project=args.wandb_project, name=args.wandb_run_name, config=vars(args))
-    config = wandb.config
-    for key in config.keys():
-        setattr(args, key, config[key])
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
     model = SiameseNetwork(
