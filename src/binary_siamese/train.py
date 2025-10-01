@@ -1,6 +1,7 @@
 import os
 import argparse
 import torch
+import datetime
 import torch.optim as optim
 import torch.nn as nn
 from torch.utils.data import DataLoader
@@ -179,7 +180,8 @@ if __name__ == "__main__":
     parser.add_argument('--name_extra',  type=str, default='')
 
     args = parser.parse_args()
-
+    timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    args.wandb_run_name = f"{args.backbone_name}_ed{args.embedding_dim}_bs{args.batch_size}_lr{args.lr}_nt{args.neck_type}_{timestamp}"
     wandb.init(project=args.wandb_project, name=args.wandb_run_name, config=vars(args))
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
 
@@ -201,7 +203,7 @@ if __name__ == "__main__":
         f"_fb{int(args.freeze_backbone)}_fe{args.freeze_epochs}_{args.name_extra}"
     )
 
-    train_dataset, val_dataset, _ = data_loader.get_data(
+    train_dataset, val_dataset, test_dataset = data_loader.get_data(
         data_source=args.data_source,
         fold_idx=args.fold_idx,
         n_splits=args.n_splits,
@@ -210,7 +212,8 @@ if __name__ == "__main__":
 
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, shuffle=True, num_workers=4)
     val_loader   = DataLoader(val_dataset,   batch_size=args.batch_size, shuffle=False, num_workers=4)
-
+    test_loader = DataLoader(test_dataset, batch_size=args.batch_size, shuffle=False, num_workers=4)
+    
     train(
         model=model,
         train_loader=train_loader,
